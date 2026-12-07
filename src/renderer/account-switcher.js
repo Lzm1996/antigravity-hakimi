@@ -503,6 +503,9 @@
     const descEl = card.querySelector('.ctx-settings-card-desc');
     const badge = el('accounts-settings-badge');
     const summaryEl = el('accounts-settings-summary');
+    const agyToggleWrap = el('accounts-settings-agy-toggle-wrap');
+    const agyToggleChk = el('chk-accounts-settings-auto-agy');
+    const agyToggleLabel = el('accounts-settings-agy-toggle-label');
     const listEl = el('accounts-settings-list');
     const saveBtn = el('btn-accounts-settings-save');
     const addBtn = el('btn-accounts-settings-add');
@@ -557,6 +560,16 @@
           ? `${baseSummary} · ${t('accounts.agyAutoReadyShort', { pids: pidsStr })}`
           : baseSummary;
       }
+    }
+    if (agyToggleWrap) {
+      agyToggleWrap.hidden = isRemote;
+    }
+    if (agyToggleChk) {
+      agyToggleChk.checked = accountsAutoManageAgy;
+      agyToggleChk.disabled = isRemote || accountsBusy;
+    }
+    if (agyToggleLabel) {
+      agyToggleLabel.textContent = t('accounts.agyAutoToggle');
     }
     if (saveBtn) {
       saveBtn.hidden = isRemote;
@@ -1372,14 +1385,20 @@
     e?.stopPropagation?.();
     void handleSaveCurrentAccountAction();
   });
-  accDom.autoAgyChk?.addEventListener('change', (e) => {
-    accountsAutoManageAgy = Boolean(e?.target ? e.target.checked : accDom.autoAgyChk?.checked);
+  function setAccountsAutoManageAgy(next) {
+    accountsAutoManageAgy = Boolean(next);
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('ag-acc-auto-manage-agy', accountsAutoManageAgy ? 'true' : 'false');
       }
     } catch {}
     renderAccountsUI();
+  }
+  accDom.autoAgyChk?.addEventListener('change', (e) => {
+    setAccountsAutoManageAgy(e?.target ? e.target.checked : accDom.autoAgyChk?.checked);
+  });
+  el('chk-accounts-settings-auto-agy')?.addEventListener('change', (e) => {
+    setAccountsAutoManageAgy(e?.target ? e.target.checked : el('chk-accounts-settings-auto-agy')?.checked);
   });
   accDom.switchCancelBtn?.addEventListener('click', (e) => {
     e?.stopPropagation?.();
@@ -1443,6 +1462,8 @@
     const settingsSaveBtn = el('btn-accounts-settings-save');
     const settingsAddBtn = el('btn-accounts-settings-add');
     const settingsAddConfirm = el('accounts-settings-add-confirm');
+    const settingsAutoAgyWrap = el('accounts-settings-agy-toggle-wrap');
+    const settingsAutoAgyChk = el('chk-accounts-settings-auto-agy');
     return {
       available: isAccountSwitcherAvailable(),
       isRemote: Boolean(remoteMeta),
@@ -1456,6 +1477,8 @@
       addBtnHidden: Boolean(accDom.addBtn?.hidden),
       settingsSaveBtnHidden: Boolean(settingsSaveBtn?.hidden),
       settingsAddBtnHidden: Boolean(settingsAddBtn?.hidden),
+      settingsAutoAgyHidden: Boolean(settingsAutoAgyWrap?.hidden),
+      settingsAutoAgyChecked: Boolean(settingsAutoAgyChk?.checked),
       settingsAddConfirmOpen: accountsSettingsAddConfirmOpen,
       settingsAddConfirmHidden: Boolean(settingsAddConfirm?.hidden),
       rowCount: listRows.length || 0,

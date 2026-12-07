@@ -537,6 +537,9 @@ function startColdPrepareAddAccount(payload = {}, options = {}) {
   }
 
   const stateDir = resolveStateDir(options);
+  try {
+    recoverStalePausedSupervisors({ ...options, stateDir });
+  } catch {}
   let appBundlePath;
   try {
     appBundlePath = resolveTargetAppBundlePath(options);

@@ -682,15 +682,61 @@ const NON_SUPERVISOR_BASENAMES = new Set([
   'code',
   'cursor',
   'trae',
+  'windsurf',
+  'zed',
+  'idea',
+  'webstorm',
+  'pycharm',
+  'goland',
+  'studio',
+  'xcode',
   'antigravity',
   'electron',
   'claude',
   'codex',
   'gemini',
+  'opencode',
+  'openclaw',
+  'goose',
+  'aider',
+  'kiro',
+  'amp',
+  'hermes',
+  'vim',
+  'nvim',
+  'nano',
+  'emacs',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'cat',
+  'tail',
+  'head',
+  'less',
+  'more',
+  'awk',
+  'sed',
+  'ps',
+  'pgrep',
+  'pkill',
+  'scp',
+  'rsync',
 ]);
 
+const JS_RUNTIME_BASENAMES = new Set(['node', 'bun', 'deno', 'tsx', 'ts-node']);
+
 function normalizeExecBasename(command) {
-  const firstToken = String(command || '').trim().split(/\s+/)[0] || '';
+  const cmd = String(command || '').trim();
+  if (!cmd) return '';
+  const macExecIdx = cmd.lastIndexOf('.app/Contents/MacOS/');
+  if (macExecIdx >= 0) {
+    const after = cmd.slice(macExecIdx + '.app/Contents/MacOS/'.length);
+    const firstWord = after.split(/\s+/)[0] || '';
+    return firstWord.replace(/^-+/, '').toLowerCase();
+  }
+  const firstToken = cmd.split(/\s+/)[0] || '';
   return path.basename(firstToken).replace(/^-+/, '').toLowerCase();
 }
 
@@ -698,16 +744,34 @@ function isKnownDetachedAgySupervisorCommand(command) {
   const cmd = String(command || '').trim();
   if (!cmd) return false;
   const base = normalizeExecBasename(cmd);
-  if (/(?:^|[\s/])antigravity\/companion\.mjs(?:\s|$)/.test(cmd) || /(?:^|\s)--agy-bin(?:=|\s)/.test(cmd)) {
+  if (
+    (JS_RUNTIME_BASENAMES.has(base) || base === 'companion.mjs') &&
+    (/(?:^|[\s/])antigravity\/companion\.mjs(?:\s|$)/.test(cmd) || /(?:^|\s)--agy-bin(?:=|\s)/.test(cmd))
+  ) {
     return true;
   }
   if (base === 'botmux' && /(?:^|\s)__(?:daemon|worker)(?:\s|$)/.test(cmd)) {
     return true;
   }
-  if (/(?:^|[\s/])famlr(?:[\s/]|$)/i.test(cmd) && /\bdaemon\s+start\b/.test(cmd)) {
+  if (
+    (base === 'famlr' || JS_RUNTIME_BASENAMES.has(base)) &&
+    /(?:^|[\s/])famlr(?:[\s/]|$)/i.test(cmd) &&
+    /\bdaemon\s+start\b/.test(cmd)
+  ) {
     return true;
   }
-  if ((/Orca Agents\b/.test(cmd) && /\bdaemon-entry\.js\b/.test(cmd)) || (/orca-provider-exec\b/.test(cmd) && /\bagy(?:\s|$)/.test(cmd))) {
+  if (
+    (base === 'orca' || base === 'electron' || JS_RUNTIME_BASENAMES.has(base)) &&
+    /Orca Agents\b/.test(cmd) &&
+    /\bdaemon-entry\.js\b/.test(cmd)
+  ) {
+    return true;
+  }
+  if (
+    (base === 'orca-provider-exec' || JS_RUNTIME_BASENAMES.has(base)) &&
+    /(?:^|[\s/])orca-provider-exec(?:\s|$)/.test(cmd) &&
+    /\bagy(?:\s|$)/.test(cmd)
+  ) {
     return true;
   }
   return false;
@@ -716,7 +780,7 @@ function isKnownDetachedAgySupervisorCommand(command) {
 function isDesktopAntigravityProcessCommand(command) {
   const cmd = String(command || '').trim();
   if (!cmd) return false;
-  if (/\.app\/Contents\/(?:MacOS\/Antigravity|Frameworks\/Antigravity Helper|Resources\/bin\/language_server)\b/.test(cmd)) {
+  if (/\.app\/Contents\/(?:MacOS\/Antigravity|Frameworks\/Antigravity Helper|Resources\/bin\/language_server(?:_[a-z0-9_]+)?)\b/.test(cmd)) {
     return !/--app_data_dir(?:=|\s+)antigravity-cli(?:\s|$)/.test(cmd);
   }
   return false;
@@ -926,101 +990,134 @@ function quiesceAgyAndSupervisors(options = {}) {
 
   const pausedMap = new Map();
   const stoppedAgySet = new Set();
+  const knownAgyPids = new Set(agyProcs.map((p) => p.pid));
 
-  if (discovered.all.length > 0 && stateDir) {
-    savePausedSupervisorsLedger(stateDir, discovered.all);
-  }
-
-  for (const sup of discovered.detachedSupervisors) {
-    if (safeKillPid(sup.pid, 'SIGSTOP', killImpl)) {
-      pausedMap.set(sup.pid, sup);
+  try {
+    if (discovered.all.length > 0 && stateDir) {
+      savePausedSupervisorsLedger(stateDir, discovered.all);
     }
-  }
 
-  for (const proc of agyProcs) {
-    if (safeKillPid(proc.pid, 'SIGTERM', killImpl)) {
-      stoppedAgySet.add(proc.pid);
-    }
-  }
-
-  const pauseReapedDirectParents = (currentAgy, currentTree) => {
-    const agyPidSet = new Set(currentAgy.map((p) => p.pid));
-    const byPid = new Map(currentTree.map((r) => [r.pid, r]));
-    for (const sup of discovered.directParentSupervisors) {
-      if (pausedMap.has(sup.pid)) continue;
-      let hasLiveAgyChild = false;
-      for (const agyPid of agyPidSet) {
-        const row = byPid.get(agyPid);
-        if (row && row.ppid === sup.pid) {
-          hasLiveAgyChild = true;
-          break;
-        }
-      }
-      if (!hasLiveAgyChild) {
-        if (safeKillPid(sup.pid, 'SIGSTOP', killImpl)) {
-          pausedMap.set(sup.pid, sup);
-        }
+    for (const sup of discovered.detachedSupervisors) {
+      if (safeKillPid(sup.pid, 'SIGSTOP', killImpl)) {
+        pausedMap.set(sup.pid, sup);
       }
     }
-  };
 
-  const termSteps = Math.max(1, Math.ceil(agyTermMs / Math.max(10, pollIntervalMs)));
-  for (let i = 0; i < termSteps; i++) {
-    agyProcs = detectAgy();
-    treeRows = readTree();
-    pauseReapedDirectParents(agyProcs, treeRows);
     for (const proc of agyProcs) {
-      if (!stoppedAgySet.has(proc.pid) && safeKillPid(proc.pid, 'SIGTERM', killImpl)) {
+      knownAgyPids.add(proc.pid);
+      if (safeKillPid(proc.pid, 'SIGTERM', killImpl)) {
         stoppedAgySet.add(proc.pid);
       }
     }
-    const allDirectPaused = discovered.directParentSupervisors.every((s) => pausedMap.has(s.pid));
-    if (agyProcs.length === 0 && allDirectPaused) {
-      break;
-    }
-    sleepImpl(pollIntervalMs);
-  }
 
-  agyProcs = detectAgy();
-  if (agyProcs.length > 0) {
-    const killSteps = Math.max(1, Math.ceil(agyKillWaitMs / Math.max(10, pollIntervalMs)));
-    for (let i = 0; i < killSteps; i++) {
+    const pauseReapedDirectParents = (currentAgy, currentTree) => {
+      const agyPidSet = new Set(currentAgy.map((p) => p.pid));
+      for (const pid of agyPidSet) knownAgyPids.add(pid);
+      const byPid = new Map(currentTree.map((r) => [r.pid, r]));
+      for (const sup of discovered.directParentSupervisors) {
+        if (pausedMap.has(sup.pid)) continue;
+        let hasUnreapedAgyChild = false;
+        for (const agyPid of knownAgyPids) {
+          const row = byPid.get(agyPid);
+          if (row && row.ppid === sup.pid) {
+            hasUnreapedAgyChild = true;
+            break;
+          }
+        }
+        if (!hasUnreapedAgyChild) {
+          if (safeKillPid(sup.pid, 'SIGSTOP', killImpl)) {
+            pausedMap.set(sup.pid, sup);
+          }
+        }
+      }
+    };
+
+    const termSteps = Math.max(1, Math.ceil(agyTermMs / Math.max(10, pollIntervalMs)));
+    for (let i = 0; i < termSteps; i++) {
       agyProcs = detectAgy();
       treeRows = readTree();
       pauseReapedDirectParents(agyProcs, treeRows);
-      if (agyProcs.length === 0) break;
       for (const proc of agyProcs) {
-        if (safeKillPid(proc.pid, 'SIGKILL', killImpl)) {
+        knownAgyPids.add(proc.pid);
+        if (!stoppedAgySet.has(proc.pid) && safeKillPid(proc.pid, 'SIGTERM', killImpl)) {
           stoppedAgySet.add(proc.pid);
         }
       }
+      const allDirectPaused = discovered.directParentSupervisors.every((s) => pausedMap.has(s.pid));
+      if (agyProcs.length === 0 && allDirectPaused) {
+        break;
+      }
       sleepImpl(pollIntervalMs);
     }
-  }
 
-  for (const sup of discovered.directParentSupervisors) {
-    if (!pausedMap.has(sup.pid) && safeKillPid(sup.pid, 'SIGSTOP', killImpl)) {
-      pausedMap.set(sup.pid, sup);
+    agyProcs = detectAgy();
+    if (agyProcs.length > 0) {
+      const killSteps = Math.max(1, Math.ceil(agyKillWaitMs / Math.max(10, pollIntervalMs)));
+      for (let i = 0; i < killSteps; i++) {
+        agyProcs = detectAgy();
+        treeRows = readTree();
+        pauseReapedDirectParents(agyProcs, treeRows);
+        if (agyProcs.length === 0) break;
+        for (const proc of agyProcs) {
+          knownAgyPids.add(proc.pid);
+          if (safeKillPid(proc.pid, 'SIGKILL', killImpl)) {
+            stoppedAgySet.add(proc.pid);
+          }
+        }
+        sleepImpl(pollIntervalMs);
+      }
     }
-  }
 
-  const remaining = detectAgy();
-  if (remaining.length > 0) {
+    let newlyPausedDirectCount = 0;
+    for (const sup of discovered.directParentSupervisors) {
+      if (!pausedMap.has(sup.pid) && safeKillPid(sup.pid, 'SIGSTOP', killImpl)) {
+        pausedMap.set(sup.pid, sup);
+        newlyPausedDirectCount += 1;
+      }
+    }
+
+    let remaining = detectAgy();
+    if (remaining.length > 0 && newlyPausedDirectCount > 0) {
+      const postPauseSteps = Math.max(1, Math.ceil(agyKillWaitMs / Math.max(10, pollIntervalMs)));
+      for (let i = 0; i < postPauseSteps; i++) {
+        for (const proc of remaining) {
+          knownAgyPids.add(proc.pid);
+          const sig = i === 0 ? 'SIGTERM' : 'SIGKILL';
+          if (safeKillPid(proc.pid, sig, killImpl)) {
+            stoppedAgySet.add(proc.pid);
+          }
+        }
+        sleepImpl(pollIntervalMs);
+        remaining = detectAgy();
+        if (remaining.length === 0) break;
+      }
+    }
+
+    if (remaining.length > 0) {
+      return {
+        ok: false,
+        remainingAgyPids: remaining.map((p) => p.pid),
+        stoppedAgyPids: [...stoppedAgySet],
+        pausedSupervisors: [...pausedMap.values()],
+        error: `自动停止后台 agy CLI 超时，仍有残留进程 (PID: ${remaining.map((p) => p.pid).join(', ')})，已恢复守护进程并中止切号`,
+      };
+    }
+
     return {
-      ok: false,
-      remainingAgyPids: remaining.map((p) => p.pid),
+      ok: true,
+      remainingAgyPids: [],
       stoppedAgyPids: [...stoppedAgySet],
       pausedSupervisors: [...pausedMap.values()],
-      error: `自动停止后台 agy CLI 超时，仍有残留进程 (PID: ${remaining.map((p) => p.pid).join(', ')})，已恢复守护进程并中止切号`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      remainingAgyPids: [],
+      stoppedAgyPids: [...stoppedAgySet],
+      pausedSupervisors: [...pausedMap.values()],
+      error: err?.message || '自动停止后台 agy CLI 过程发生异常，已恢复守护进程并中止切号',
     };
   }
-
-  return {
-    ok: true,
-    remainingAgyPids: [],
-    stoppedAgyPids: [...stoppedAgySet],
-    pausedSupervisors: [...pausedMap.values()],
-  };
 }
 
 function findRunningTargetPids(targetAppPath, mode = 'all', options = {}) {
@@ -1227,12 +1324,13 @@ function cleanupAccountLocalResidue(options = {}) {
 
   const removedFallbackToken = unlinkIfExists(path.join(geminiRoot, 'jetski-standalone-oauth-token'));
   const removedAppFallbackToken = unlinkIfExists(path.join(geminiRoot, 'antigravity', 'antigravity-oauth-token'));
-  const removedCliFallbackToken =
-    unlinkIfExists(path.join(geminiRoot, 'antigravity-cli', 'antigravity-oauth-token')) ||
-    unlinkIfExists(path.join(geminiRoot, 'antigravity-cli', 'jetski-standalone-oauth-token'));
-  const removedKeyringMarker =
-    unlinkIfExists(path.join(geminiRoot, 'cache', 'antigravity-keyring-unavailable')) ||
-    unlinkIfExists(path.join(geminiRoot, 'antigravity-cli', 'cache', 'antigravity-keyring-unavailable'));
+  const removedCliOauthToken = unlinkIfExists(path.join(geminiRoot, 'antigravity-cli', 'antigravity-oauth-token'));
+  const removedCliStandaloneToken = unlinkIfExists(path.join(geminiRoot, 'antigravity-cli', 'jetski-standalone-oauth-token'));
+  const removedCliFallbackToken = removedCliOauthToken || removedCliStandaloneToken;
+  const removedRootKeyringMarker = unlinkIfExists(path.join(geminiRoot, 'cache', 'antigravity-keyring-unavailable'));
+  const removedAppKeyringMarker = unlinkIfExists(path.join(geminiRoot, 'antigravity', 'cache', 'antigravity-keyring-unavailable'));
+  const removedCliKeyringMarker = unlinkIfExists(path.join(geminiRoot, 'antigravity-cli', 'cache', 'antigravity-keyring-unavailable'));
+  const removedKeyringMarker = removedRootKeyringMarker || removedAppKeyringMarker || removedCliKeyringMarker;
   const removedCredentialScope = unlinkIfExists(path.join(userDataDir, 'credential-user-scope'));
 
   const appStoragePath = path.join(userDataDir, 'app_storage.json');
@@ -1430,8 +1528,15 @@ function executeColdAccountJob(job, options = {}) {
       resumedSupervisorPids = resumePausedSupervisors(pausedSupervisorsToResume, commonOpts);
       pausedSupervisorsToResume = [];
       appendColdLog(stateDir, `resumed supervisors: ${resumedSupervisorPids.join(', ') || 'none'}`);
-    } else {
-      unlinkIfExists(getColdPausedPath({ stateDir }));
+    } else if (autoManageAgy && fs.existsSync(getColdPausedPath({ stateDir }))) {
+      const ledgerRes = readJsonFileSafe(getColdPausedPath({ stateDir }), null);
+      const ledgerEntries = Array.isArray(ledgerRes?.data?.supervisors) ? ledgerRes.data.supervisors : [];
+      if (ledgerEntries.length > 0) {
+        resumedSupervisorPids = resumePausedSupervisors(ledgerEntries, commonOpts);
+        appendColdLog(stateDir, `resumed supervisors from ledger: ${resumedSupervisorPids.join(', ') || 'none'}`);
+      } else {
+        unlinkIfExists(getColdPausedPath({ stateDir }));
+      }
     }
     const agyManaged = autoManageAgy
       ? {

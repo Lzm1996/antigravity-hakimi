@@ -1678,6 +1678,9 @@
     .hakimi-upgrade-diag-body{font-size:10px;line-height:1.45;color:var(--ag-text-secondary);white-space:pre-wrap;word-break:break-word;user-select:text;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
 
     .acc-settings-list{display:flex;flex-direction:column;gap:4px;margin:0}
+    .acc-settings-agy-toggle{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;line-height:1.35;color:var(--ag-text-primary);cursor:pointer;user-select:none}
+    .acc-settings-agy-toggle[hidden]{display:none!important}
+    .acc-settings-agy-toggle input[type="checkbox"]{margin:0;cursor:pointer;flex-shrink:0}
     .acc-settings-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:var(--ag-bg-subcard);border:1px solid var(--ag-border-subcard)}
     .acc-settings-row-info{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
     .acc-settings-row-info strong{font-size:11px;color:var(--ag-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2190,6 +2193,10 @@
           <div id="accounts-settings-body" class="ctx-settings-card-body" hidden>
             <div class="ctx-settings-card-desc" data-i18n="accounts.settingsDesc">仅在 macOS 系统钥匙串内搬运登录快照（零明文落盘），切号时通过外部接力进程全冷停重启以防串号，并保留共享历史对话；添加新账号前自动备份当前账号且不吊销原 Token。</div>
             <div id="accounts-settings-summary" class="ctx-client-lang-note">—</div>
+            <label id="accounts-settings-agy-toggle-wrap" class="acc-settings-agy-toggle">
+              <input id="chk-accounts-settings-auto-agy" type="checkbox" checked />
+              <span id="accounts-settings-agy-toggle-label" data-i18n="accounts.agyAutoToggle">切号时自动挂起守护进程并重拉后台 agy</span>
+            </label>
             <div id="accounts-settings-list" class="acc-settings-list"></div>
             <div class="ctx-settings-card-actions">
               <button id="btn-accounts-settings-save" class="unlock-btn unlock-btn-primary" type="button" data-i18n="accounts.saveCurrent">保存当前</button>
@@ -10558,6 +10565,9 @@
     const descEl = card.querySelector('.ctx-settings-card-desc');
     const badge = el('accounts-settings-badge');
     const summaryEl = el('accounts-settings-summary');
+    const agyToggleWrap = el('accounts-settings-agy-toggle-wrap');
+    const agyToggleChk = el('chk-accounts-settings-auto-agy');
+    const agyToggleLabel = el('accounts-settings-agy-toggle-label');
     const listEl = el('accounts-settings-list');
     const saveBtn = el('btn-accounts-settings-save');
     const addBtn = el('btn-accounts-settings-add');
@@ -10612,6 +10622,16 @@
           ? `${baseSummary} · ${t('accounts.agyAutoReadyShort', { pids: pidsStr })}`
           : baseSummary;
       }
+    }
+    if (agyToggleWrap) {
+      agyToggleWrap.hidden = isRemote;
+    }
+    if (agyToggleChk) {
+      agyToggleChk.checked = accountsAutoManageAgy;
+      agyToggleChk.disabled = isRemote || accountsBusy;
+    }
+    if (agyToggleLabel) {
+      agyToggleLabel.textContent = t('accounts.agyAutoToggle');
     }
     if (saveBtn) {
       saveBtn.hidden = isRemote;
@@ -11427,14 +11447,20 @@
     e?.stopPropagation?.();
     void handleSaveCurrentAccountAction();
   });
-  accDom.autoAgyChk?.addEventListener('change', (e) => {
-    accountsAutoManageAgy = Boolean(e?.target ? e.target.checked : accDom.autoAgyChk?.checked);
+  function setAccountsAutoManageAgy(next) {
+    accountsAutoManageAgy = Boolean(next);
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('ag-acc-auto-manage-agy', accountsAutoManageAgy ? 'true' : 'false');
       }
     } catch {}
     renderAccountsUI();
+  }
+  accDom.autoAgyChk?.addEventListener('change', (e) => {
+    setAccountsAutoManageAgy(e?.target ? e.target.checked : accDom.autoAgyChk?.checked);
+  });
+  el('chk-accounts-settings-auto-agy')?.addEventListener('change', (e) => {
+    setAccountsAutoManageAgy(e?.target ? e.target.checked : el('chk-accounts-settings-auto-agy')?.checked);
   });
   accDom.switchCancelBtn?.addEventListener('click', (e) => {
     e?.stopPropagation?.();
@@ -11498,6 +11524,8 @@
     const settingsSaveBtn = el('btn-accounts-settings-save');
     const settingsAddBtn = el('btn-accounts-settings-add');
     const settingsAddConfirm = el('accounts-settings-add-confirm');
+    const settingsAutoAgyWrap = el('accounts-settings-agy-toggle-wrap');
+    const settingsAutoAgyChk = el('chk-accounts-settings-auto-agy');
     return {
       available: isAccountSwitcherAvailable(),
       isRemote: Boolean(remoteMeta),
@@ -11511,6 +11539,8 @@
       addBtnHidden: Boolean(accDom.addBtn?.hidden),
       settingsSaveBtnHidden: Boolean(settingsSaveBtn?.hidden),
       settingsAddBtnHidden: Boolean(settingsAddBtn?.hidden),
+      settingsAutoAgyHidden: Boolean(settingsAutoAgyWrap?.hidden),
+      settingsAutoAgyChecked: Boolean(settingsAutoAgyChk?.checked),
       settingsAddConfirmOpen: accountsSettingsAddConfirmOpen,
       settingsAddConfirmHidden: Boolean(settingsAddConfirm?.hidden),
       rowCount: listRows.length || 0,
