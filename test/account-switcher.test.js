@@ -2306,3 +2306,157 @@ test('settings card + 添加新账号 shows inline confirmation inside card and 
 
   api.dispose();
 });
+
+test('autoManageAgy freezes detached/direct supervisors zombie-free, cleans CLI oauth file, and always SIGCONTs on completion or error', () => {
+  withTempDir((tmp) => {
+    const homeDir = path.join(tmp, 'home');
+    const geminiDir = path.join(homeDir, '.gemini');
+    const agDir = path.join(geminiDir, 'antigravity');
+    const agCliDir = path.join(geminiDir, 'antigravity-cli');
+    const userDataDir = path.join(homeDir, 'Library', 'Application Support', 'Antigravity');
+    const stateDir = path.join(tmp, 'state');
+
+    fs.mkdirSync(agDir, { recursive: true });
+    fs.mkdirSync(path.join(agCliDir, 'cache'), { recursive: true });
+    fs.mkdirSync(userDataDir, { recursive: true });
+
+    const cliTokPath = path.join(agCliDir, 'antigravity-oauth-token');
+    const appTokPath = path.join(agDir, 'antigravity-oauth-token');
+    const cliMarkerPath = path.join(agCliDir, 'cache', 'antigravity-keyring-unavailable');
+    fs.writeFileSync(cliTokPath, '{"stale":true}');
+    fs.writeFileSync(appTokPath, '{"stale":true}');
+    fs.writeFileSync(cliMarkerPath, '1');
+
+    const secretA = encodeGoKeyringSecret({ id_token_email: 'a@work.com', refresh_token: 'RT_A' });
+    const secretB = encodeGoKeyringSecret({ id_token_email: 'b@home.com', refresh_token: 'RT_B' });
+    const kc = makeMockKeychain({
+      'gemini::antigravity': secretA,
+      'antigravity-hakimi-accounts::b@home.com': secretB,
+    });
+    switcher.saveProfilesRegistry(
+      { profiles: [{ id: 'b@home.com', email: 'b@home.com', tokenFingerprint: switcher.computeTokenFingerprint(secretB) }] },
+      { stateDir }
+    );
+
+    let stagedJob = null;
+    const preRes = switcher.startColdSwitchAccount(
+      { targetId: 'b@home.com', currentEmail: 'a@work.com', autoManageAgy: true },
+      {
+        platform: 'darwin',
+        stateDir,
+        homeDir,
+        geminiDir,
+        userDataDir,
+        keychain: kc,
+        appBundlePath: '/Applications/哈基米.app',
+        detectAgyCliImpl: () => [{ pid: 5001, command: '/usr/local/bin/agy' }],
+        spawnImpl: (_bin, args) => {
+          stagedJob = JSON.parse(fs.readFileSync(args[2], 'utf8'));
+          return { pid: 8888, unref() {} };
+        },
+      }
+    );
+    assert.equal(preRes.ok, true);
+    assert.equal(stagedJob.autoManageAgy, true);
+
+    const aliveAgy = new Set([5001, 5002]);
+    const signals = [];
+    const buildTree = () => [
+      { pid: 1001, ppid: 1, command: '/Applications/哈基米.app/Contents/MacOS/Antigravity' },
+      { pid: 2001, ppid: 1, command: '/opt/botmux/bin/botmux __daemon' },
+      { pid: 2002, ppid: 1, command: 'node /opt/famlr/repo/dist/cli/main.js --home /tmp/famlr daemon start --foreground' },
+      { pid: 3001, ppid: 900, command: 'node /opt/persona/antigravity/companion.mjs --agy-bin /usr/local/bin/agy' },
+      { pid: 4001, ppid: 800, command: '-zsh' },
+      { pid: 4002, ppid: 800, command: 'claude -p hello' },
+      ...(aliveAgy.has(5001) ? [{ pid: 5001, ppid: 3001, command: '/usr/local/bin/agy acp' }] : []),
+      ...(aliveAgy.has(5002) ? [{ pid: 5002, ppid: 4001, command: 'agy --model pro' }] : []),
+    ];
+
+    const execRes = coldHelper.executeColdAccountJob(stagedJob, {
+      keychain: kc,
+      skipStop: true,
+      relaunch: false,
+      pollIntervalMs: 5,
+      sleepImpl: () => {},
+      detectAgyCliImpl: () => [...aliveAgy].map((pid) => ({ pid, command: 'agy' })),
+      listProcessTreeImpl: buildTree,
+      killImpl: (pid, sig) => {
+        signals.push(`${pid}:${sig}`);
+        if (sig === 'SIGTERM' && aliveAgy.has(pid)) {
+          if (pid === 5001) {
+            assert.equal(signals.includes('3001:SIGSTOP'), false, 'direct parent must still be awake to reap child');
+          }
+          aliveAgy.delete(pid);
+        }
+      },
+    });
+
+    assert.equal(execRes.ok, true);
+    assert.equal(kc.get('gemini', 'antigravity'), secretB);
+    assert.equal(fs.existsSync(cliTokPath), false);
+    assert.equal(fs.existsSync(appTokPath), false);
+    assert.equal(fs.existsSync(cliMarkerPath), false);
+    assert.equal(fs.existsSync(coldHelper.getColdPausedPath({ stateDir })), false);
+
+    const idxDetachedStop = signals.indexOf('2001:SIGSTOP');
+    const idxFamlrStop = signals.indexOf('2002:SIGSTOP');
+    const idxAgyTerm = signals.indexOf('5001:SIGTERM');
+    const idxDirectStop = signals.indexOf('3001:SIGSTOP');
+    const idxDirectCont = signals.indexOf('3001:SIGCONT');
+    assert.ok(idxDetachedStop >= 0 && idxFamlrStop >= 0);
+    assert.ok(idxDetachedStop < idxAgyTerm);
+    assert.ok(idxAgyTerm < idxDirectStop);
+    assert.ok(idxDirectStop < idxDirectCont);
+    assert.ok(signals.includes('2001:SIGCONT') && signals.includes('2002:SIGCONT'));
+    for (const untouched of [1001, 4001, 4002]) {
+      assert.equal(signals.some((s) => s.startsWith(`${untouched}:`)), false);
+    }
+    assert.equal(execRes.agyManaged.stoppedAgyCount, 2);
+    assert.equal(execRes.agyManaged.resumedSupervisorCount, 3);
+
+    const errSignals = [];
+    const failKc = {
+      has() { throw new Error('钥匙串锁定模拟故障'); },
+      get() { throw new Error('钥匙串锁定模拟故障'); },
+      set() { throw new Error('钥匙串锁定模拟故障'); },
+      delete() { throw new Error('钥匙串锁定模拟故障'); },
+    };
+    const failRes = coldHelper.executeColdAccountJob(
+      { action: 'prepare-add', autoManageAgy: true, stateDir, homeDir, geminiDir, userDataDir },
+      {
+        keychain: failKc,
+        skipStop: true,
+        relaunch: false,
+        sleepImpl: () => {},
+        detectAgyCliImpl: () => [],
+        listProcessTreeImpl: () => [{ pid: 2001, ppid: 1, command: '/opt/botmux/bin/botmux __daemon' }],
+        killImpl: (pid, sig) => { errSignals.push(`${pid}:${sig}`); },
+      }
+    );
+    assert.equal(failRes.ok, false);
+    assert.deepEqual(errSignals, ['2001:SIGSTOP', '2001:SIGCONT']);
+
+    fs.writeFileSync(
+      coldHelper.getColdPausedPath({ stateDir }),
+      JSON.stringify({
+        version: '1.0.0',
+        supervisors: [
+          { pid: 2001, commandHead: '/opt/botmux/bin/botmux __daemon' },
+          { pid: 2999, commandHead: 'node /opt/persona/antigravity/companion.mjs' },
+        ],
+      })
+    );
+    const healSignals = [];
+    const healRes = coldHelper.recoverStalePausedSupervisors({
+      stateDir,
+      listProcessTreeImpl: () => [
+        { pid: 2001, ppid: 1, command: '/opt/botmux/bin/botmux __daemon' },
+        { pid: 2999, ppid: 1, command: '/usr/bin/vim unrelated-file.txt' },
+      ],
+      killImpl: (pid, sig) => { healSignals.push(`${pid}:${sig}`); },
+    });
+    assert.equal(healRes.recovered, true);
+    assert.deepEqual(healSignals, ['2001:SIGCONT']);
+    assert.equal(fs.existsSync(coldHelper.getColdPausedPath({ stateDir })), false);
+  });
+});
